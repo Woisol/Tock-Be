@@ -1,37 +1,211 @@
-use std::{any::type_name, sync::Mutex};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::super::logger::logger::Logger;
+
+#[cfg(target_os = "windows")]
+use windows::{
+    Win32::Foundation::HWND,
+    Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK},
+    Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, GetWindowTextW, TranslateMessage, MSG,
+        EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    },
+};
+
+/// 窗口信息结构体
+#[derive(Debug, Clone)]
+struct WindowInfo {
+    title: String,
+    start_time: Instant,
+}
 
 /// Windows 监视者结构体
 pub struct ObserveWindows {
     logger: Logger,
+    current_window: Arc<Mutex<Option<WindowInfo>>>,
 }
 
 impl ObserveWindows {
     #[cfg(target_os = "windows")]
     pub fn new() -> Self {
         Self {
-            logger: Logger::create(type_name::<Self>()),
+            logger: Logger::create("ObserveWindows"),
+            current_window: Arc::new(Mutex::new(None)),
         }
     }
+
     #[cfg(not(target_os = "windows"))]
     pub fn new() -> Self {
         panic!("ObserveWindows 只能在 Windows 平台上使用");
     }
 
+    /// Windows 监视逻辑 - 使用事件钩子（事件驱动方式）
+    #[cfg(target_os = "windows")]
     pub fn observe(&self) {
-        // 在这里添加具体的 Windows 监视逻辑
+        self.logger.info("开始监控 Windows 前台窗口");
+
+        let current_window = Arc::clone(&self.current_window);
+        let logger = self.logger.clone();
+
+        unsafe {
+            // 设置 Windows 事件钩子 - 监听前台窗口改变事件
+            // EVENT_SYSTEM_FOREGROUND: 当窗口变为前台窗口时触发
+            let hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND, // 事件最小值
+                EVENT_SYSTEM_FOREGROUND, // 事件最大值
+                None,                    // 模块句柄
+                Some(Self::win_event_proc), // 回调函数
+                0,                       // 进程ID (0 = 所有进程)
+                0,                       // 线程ID (0 = 所有线程)
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS, // 标志，不挂钩自身进程
+            );
+
+            if hook.is_invalid() {
+                logger.error("设置 Windows 事件钩子失败！");
+                return;
+            }
+
+            logger.info("✅ Windows 事件钩子设置成功");
+
+            // 将数据存储到全局静态变量中供回调使用
+            {
+                let mut global_data = GLOBAL_OBSERVER_DATA.lock().unwrap();
+                *global_data = Some(ObserverData {
+                    current_window,
+                    logger: logger.clone(),
+                });
+            }
+
+            logger.info("进入消息循环，等待窗口切换事件...");
+
+            // 进入消息循环，处理 Windows 消息
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn observe(&self) {
+        self.logger.error("此功能仅在 Windows 平台可用");
+    }
+
+    /// Windows 事件回调函数
+    /// 当前台窗口改变时，Windows 会自动调用此函数
+    #[cfg(target_os = "windows")]
+    unsafe extern "system" fn win_event_proc(
+        _h_win_event_hook: HWINEVENTHOOK,
+        _event: u32,
+        hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _id_event_thread: u32,
+        _dwms_event_time: u32,
+    ) {
+        // 从全局数据获取观察者信息
+        let data = {
+            let global_data = GLOBAL_OBSERVER_DATA.lock().unwrap();
+            global_data.clone()
+        };
+
+        if let Some(observer_data) = data {
+            // 使用 unsafe 块获取窗口标题
+            if let Some(title) = unsafe { Self::get_window_title(hwnd) } {
+                let mut window = observer_data.current_window.lock().unwrap();
+
+                match &*window {
+                    Some(info) if info.title == title => {
+                        // 窗口未改变（可能是同一窗口的事件）
+                    }
+                    Some(info) => {
+                        // 窗口已改变，记录上一个窗口的使用时间
+                        let duration = info.start_time.elapsed();
+                        observer_data.logger.info(&format!(
+                            "🔄 窗口切换: '{}' -> '{}' (使用时长: {:.2}秒)",
+                            info.title,
+                            title,
+                            duration.as_secs_f64()
+                        ));
+
+                        // 更新为新窗口
+                        *window = Some(WindowInfo {
+                            title: title.clone(),
+                            start_time: Instant::now(),
+                        });
+                    }
+                    None => {
+                        // 首次检测到窗口
+                        observer_data
+                            .logger
+                            .info(&format!("🪟 初始前台窗口: '{}'", title));
+                        *window = Some(WindowInfo {
+                            title: title.clone(),
+                            start_time: Instant::now(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// 获取窗口标题
+    #[cfg(target_os = "windows")]
+    unsafe fn get_window_title(hwnd: HWND) -> Option<String> {
+        if hwnd.0.is_null() {
+            return None;
+        }
+
+        let mut buffer = [0u16; 512];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buffer) };
+
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buffer[..len as usize]);
+            if !title.is_empty() {
+                return Some(title);
+            }
+        }
+
+        None
+    }
+
+    /// 获取当前窗口信息（用于外部查询）
+    pub fn get_current_window_info(&self) -> Option<(String, Duration)> {
+        let window = self.current_window.lock().unwrap();
+        window
+            .as_ref()
+            .map(|info| (info.title.clone(), info.start_time.elapsed()))
     }
 }
 
-// @todo 实现单例模式😢
-// static OBSERVE_WINDOWS_INSTANCE: once_cell::sync::Lazy<std::sync::Arc<std::sync::Mutex<ObserveWindows>>> =
-//     once_cell::sync::Lazy::new(|| {
-//         std::sync::Arc::new(std::sync::Mutex::new(ObserveWindows::new()))
-//     });
+// 全局观察者数据（用于在回调函数中访问）
+#[cfg(target_os = "windows")]
+#[derive(Clone)]
+struct ObserverData {
+    current_window: Arc<Mutex<Option<WindowInfo>>>,
+    logger: Logger,
+}
 
-// pub fn instance() -> Mutex<ObserveWindows> {
-//     if let Ok(mut observer) = OBSERVE_WINDOWS_INSTANCE.lock() {
-//         observer
-//     }
-// }
+#[cfg(target_os = "windows")]
+static GLOBAL_OBSERVER_DATA: Lazy<Arc<Mutex<Option<ObserverData>>>> =
+    Lazy::new(|| Arc::new(Mutex::new(None)));
+
+// 单例实现
+use once_cell::sync::Lazy;
+
+static OBSERVE_WINDOWS_INSTANCE: Lazy<Arc<Mutex<ObserveWindows>>> =
+    Lazy::new(|| Arc::new(Mutex::new(ObserveWindows::new())));
+
+/// 获取 ObserveWindows 单例
+pub fn instance() -> Arc<Mutex<ObserveWindows>> {
+    OBSERVE_WINDOWS_INSTANCE.clone()
+}
+
+/// 便捷函数：开始观察（事件驱动方式）
+pub fn observe() {
+    if let Ok(observer) = OBSERVE_WINDOWS_INSTANCE.lock() {
+        observer.observe();
+    }
+}

@@ -1,4 +1,4 @@
-use super::super::logger::logger::{LogLevel, Logger, LoggerConfig};
+use super::super::logger::logger::Logger;
 #[cfg(target_os = "windows")]
 use super::observe_windows;
 use once_cell::sync::Lazy;
@@ -27,9 +27,7 @@ impl Observe {
 
         #[cfg(target_os = "windows")]
         {
-            self.logger.info("正在 Windows 上运行");
-            let windows_observer = observe_windows::ObserveWindows::new();
-            windows_observer.observe();
+            observe_windows::observe();
         }
 
         #[cfg(target_os = "linux")]

@@ -1,8 +1,10 @@
 #[cfg(target_os = "windows")]
-use crate::tock::observe_windows;
+use crate::lib::tock::observe_windows;
 
 // use std::env::consts::OS;
 pub fn observe() {
+    #[cfg(target_os = "windows")]
+
     #[cfg(target_os = "windows")]
     observe_windows::observe();
     #[cfg(target_os = "linux")]

@@ -5,3 +5,6 @@
 !.vscode/settings.json
 !.vscode/launch.example.json
 !.vscode/tasks.example.json
+
+# output
+CONOUT$

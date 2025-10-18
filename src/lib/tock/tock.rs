@@ -1,34 +1,101 @@
+use super::super::logger::logger::{LogLevel, Logger, LoggerConfig};
 #[cfg(target_os = "windows")]
-use crate::lib::tock::observe_windows;
+use super::observe_windows;
+use once_cell::sync::Lazy;
+use std::{any::type_name, sync::Arc, sync::Mutex};
 
-// use std::env::consts::OS;
+/// 监视者单例
+pub struct Observe {
+    logger: Logger,
+}
+
+impl Observe {
+    /// 创建新的监视者实例
+    fn new() -> Self {
+        Self {
+            logger: Logger::create(type_name::<Self>()),
+        }
+    }
+
+    /// 获取全局监视者单例
+    pub fn instance() -> Arc<Mutex<Observe>> {
+        OBSERVE_INSTANCE.clone()
+    }
+
+    /// 执行监视
+    pub fn observe(&mut self) {
+
+        #[cfg(target_os = "windows")]
+        {
+            self.logger.info("正在 Windows 上运行");
+            let windows_observer = observe_windows::ObserveWindows::new();
+            windows_observer.observe();
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            self.logger.info("正在 Linux 上运行");
+            self.observe_linux();
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            self.logger.info("正在 macOS 上运行");
+            self.observe_macos();
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            self.logger.info("正在 Android 上运行");
+            self.observe_android();
+        }
+
+        #[cfg(target_os = "ios")]
+        {
+            self.logger.info("正在 iOS 上运行");
+            self.observe_ios();
+        }
+
+    }
+
+    /// Linux 监视
+    fn observe_linux(&self) {
+        self.logger.info("Tock is running on Linux");
+    }
+
+    /// macOS 监视
+    fn observe_macos(&self) {
+        self.logger.info("Tock is running on macOS");
+    }
+
+    /// Android 监视
+    fn observe_android(&self) {
+        self.logger.info("Tock is running on Android");
+    }
+
+    /// iOS 监视
+    fn observe_ios(&self) {
+        self.logger.info("Tock is running on iOS");
+    }
+
+    /// 获取 logger
+    pub fn logger(&self) -> &Logger {
+        &self.logger
+    }
+}
+
+// 使用 once_cell 创建全局单例
+static OBSERVE_INSTANCE: Lazy<Arc<Mutex<Observe>>> =
+    Lazy::new(|| Arc::new(Mutex::new(Observe::new())));
+
+/// 便捷函数：获取全局监视者
+pub fn get_observe() -> Arc<Mutex<Observe>> {
+    Observe::instance()
+}
+
+/// 便捷函数：执行监视
 pub fn observe() {
-    #[cfg(target_os = "windows")]
-
-    #[cfg(target_os = "windows")]
-    observe_windows::observe();
-    #[cfg(target_os = "linux")]
-    observe_linux();
-    #[cfg(target_os = "macos")]
-    observe_macos();
-    #[cfg(target_os = "android")]
-    observe_android();
-    #[cfg(target_os = "ios")]
-    observe_ios();
-}
-
-fn observe_linux() {
-    println!("Tock is running on Linux");
-}
-
-fn observe_macos() {
-    println!("Tock is running on MacOS");
-}
-
-fn observe_android() {
-    println!("Tock is running on Android");
-}
-
-fn observe_ios() {
-    println!("Tock is running on iOS");
+    if let Ok(mut observer) = OBSERVE_INSTANCE.lock() {
+        observer.observe();
+    }
 }

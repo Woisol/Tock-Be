@@ -5,18 +5,21 @@ use super::super::logger::logger::Logger;
 
 #[cfg(target_os = "windows")]
 use windows::{
-    Win32::Foundation::HWND,
+    Win32::Foundation::{CloseHandle, HWND, MAX_PATH},
+    Win32::System::ProcessStatus::K32GetModuleFileNameExW,
+    Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ},
     Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK},
     Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, GetWindowTextW, TranslateMessage, MSG,
-        EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+        DispatchMessageW, GetMessageW, GetWindowTextW, GetWindowThreadProcessId, TranslateMessage,
+        MSG, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     },
 };
 
 /// 窗口信息结构体
 #[derive(Debug, Clone)]
 struct WindowInfo {
-    title: String,
+    process_name: String,  // 进程名（可执行文件名）
+    window_title: String,  // 窗口标题（用于显示）
     start_time: Instant,
 }
 
@@ -112,37 +115,48 @@ impl ObserveWindows {
         };
 
         if let Some(observer_data) = data {
-            // 使用 unsafe 块获取窗口标题
-            if let Some(title) = unsafe { Self::get_window_title(hwnd) } {
+            // 使用 unsafe 块获取窗口进程名和标题
+            if let Some((process_name, window_title)) = unsafe { Self::get_window_info(hwnd) } {
                 let mut window = observer_data.current_window.lock().unwrap();
 
                 match &*window {
-                    Some(info) if info.title == title => {
-                        // 窗口未改变（可能是同一窗口的事件）
+                    Some(info) if info.process_name == process_name => {
+                        // 进程未改变（可能是同一程序的不同窗口）
+                        // 但标题可能变了，静默更新
+                        if info.window_title != window_title {
+                            let mut updated_info = info.clone();
+                            updated_info.window_title = window_title;
+                            *window = Some(updated_info);
+                        }
                     }
                     Some(info) => {
-                        // 窗口已改变，记录上一个窗口的使用时间
+                        // 进程已改变，记录上一个进程的使用时间
                         let duration = info.start_time.elapsed();
                         observer_data.logger.info(&format!(
-                            "🔄 窗口切换: '{}' -> '{}' (使用时长: {:.2}秒)",
-                            info.title,
-                            title,
+                            "🔄 进程切换: {} [{}] -> {} [{}] (使用时长: {:.2}秒)",
+                            info.process_name,
+                            info.window_title,
+                            process_name,
+                            window_title,
                             duration.as_secs_f64()
                         ));
 
-                        // 更新为新窗口
+                        // 更新为新进程
                         *window = Some(WindowInfo {
-                            title: title.clone(),
+                            process_name: process_name.clone(),
+                            window_title: window_title.clone(),
                             start_time: Instant::now(),
                         });
                     }
                     None => {
                         // 首次检测到窗口
-                        observer_data
-                            .logger
-                            .info(&format!("🪟 初始前台窗口: '{}'", title));
+                        observer_data.logger.info(&format!(
+                            "🪟 初始前台进程: {} [{}]",
+                            process_name, window_title
+                        ));
                         *window = Some(WindowInfo {
-                            title: title.clone(),
+                            process_name: process_name.clone(),
+                            window_title: window_title.clone(),
                             start_time: Instant::now(),
                         });
                     }
@@ -154,7 +168,7 @@ impl ObserveWindows {
     /// 获取窗口标题
     #[cfg(target_os = "windows")]
     unsafe fn get_window_title(hwnd: HWND) -> Option<String> {
-        if hwnd.0.is_null() {
+        if hwnd.is_invalid() {
             return None;
         }
 
@@ -171,12 +185,83 @@ impl ObserveWindows {
         None
     }
 
+    /// 获取窗口的进程名（可执行文件名）
+    #[cfg(target_os = "windows")]
+    unsafe fn get_process_name(hwnd: HWND) -> Option<String> {
+        if hwnd.is_invalid() {
+            return None;
+        }
+
+        // 获取窗口所属的进程ID
+        let mut process_id: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut process_id));
+        }
+
+        if process_id == 0 {
+            return None;
+        }
+
+        // 打开进程以获取信息
+        let process_handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+                false,
+                process_id,
+            )
+        };
+
+        if let Ok(handle) = process_handle {
+            if handle.is_invalid() {
+                return None;
+            }
+
+            // 获取进程的可执行文件路径
+            let mut path_buffer = [0u16; MAX_PATH as usize];
+
+            let result = unsafe {
+                K32GetModuleFileNameExW(
+                    handle,
+                    None,
+                    &mut path_buffer,
+                )
+            };
+
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+
+            if result > 0 {
+                let full_path = String::from_utf16_lossy(&path_buffer[..result as usize]);
+
+                // 提取文件名（不包含路径）
+                if let Some(file_name) = full_path.split('\\').last() {
+                    return Some(file_name.to_string());
+                }
+            }
+        }
+
+        None
+    }
+
+    /// 获取窗口的进程名和标题
+    #[cfg(target_os = "windows")]
+    unsafe fn get_window_info(hwnd: HWND) -> Option<(String, String)> {
+        let process_name = unsafe { Self::get_process_name(hwnd) }?;
+        let window_title = unsafe { Self::get_window_title(hwnd) }.unwrap_or_else(|| "(无标题)".to_string());
+        Some((process_name, window_title))
+    }
+
     /// 获取当前窗口信息（用于外部查询）
-    pub fn get_current_window_info(&self) -> Option<(String, Duration)> {
+    pub fn get_current_window_info(&self) -> Option<(String, String, Duration)> {
         let window = self.current_window.lock().unwrap();
-        window
-            .as_ref()
-            .map(|info| (info.title.clone(), info.start_time.elapsed()))
+        window.as_ref().map(|info| {
+            (
+                info.process_name.clone(),
+                info.window_title.clone(),
+                info.start_time.elapsed(),
+            )
+        })
     }
 }
 

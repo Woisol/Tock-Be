@@ -1,5 +1,7 @@
 /target
 
+.env
+
 # vscode
 .vscode/
 !.vscode/settings.json

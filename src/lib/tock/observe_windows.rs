@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::lib::tock::events::EventEmitter;
+
 use super::super::logger::logger::Logger;
 
 #[cfg(target_os = "windows")]
@@ -27,14 +29,16 @@ struct WindowInfo {
 pub struct ObserveWindows {
     logger: Logger,
     current_window: Arc<Mutex<Option<WindowInfo>>>,
+    emitter: Arc<Box<dyn EventEmitter>>,
 }
 
 impl ObserveWindows {
     #[cfg(target_os = "windows")]
-    pub fn new() -> Self {
+    pub fn new(emitter: Box<dyn EventEmitter>) -> Self {
         Self {
             logger: Logger::create("ObserveWindows"),
             current_window: Arc::new(Mutex::new(None)),
+            emitter: Arc::new(emitter),
         }
     }
 
@@ -50,6 +54,7 @@ impl ObserveWindows {
 
         let current_window = Arc::clone(&self.current_window);
         let logger = self.logger.clone();
+        let emitter = Arc::clone(&self.emitter);
 
         unsafe {
             // 设置 Windows 事件钩子 - 监听前台窗口改变事件
@@ -77,6 +82,7 @@ impl ObserveWindows {
                 *global_data = Some(ObserverData {
                     current_window,
                     logger: logger.clone(),
+                    emitter,
                 });
             }
 
@@ -130,16 +136,17 @@ impl ObserveWindows {
                         }
                     }
                     Some(info) => {
-                        // 进程已改变，记录上一个进程的使用时间
-                        let duration = info.start_time.elapsed();
-                        observer_data.logger.info(&format!(
-                            "🔄 进程切换: {} [{}] -> {} [{}] (使用时长: {:.2}秒)",
-                            info.process_name,
-                            info.window_title,
-                            process_name,
-                            window_title,
-                            duration.as_secs_f64()
-                        ));
+                        // 进程已改变，记录上一个进程的使用时间并发送事件
+                        // let duration = info.start_time.elapsed();
+
+                        // 发送应用切换事件
+                        observer_data.emitter.emit(
+                            crate::lib::tock::events::AppEvent::AppComeToForeground {
+                                app_process: process_name.clone(),
+                                app_name: window_title.clone(),
+                                switch_time: chrono::Utc::now(),
+                            }
+                        );
 
                         // 更新为新进程
                         *window = Some(WindowInfo {
@@ -149,11 +156,15 @@ impl ObserveWindows {
                         });
                     }
                     None => {
-                        // 首次检测到窗口
-                        observer_data.logger.info(&format!(
-                            "🪟 初始前台进程: {} [{}]",
-                            process_name, window_title
-                        ));
+                        // 首次检测到窗口，发送事件
+                        observer_data.emitter.emit(
+                            crate::lib::tock::events::AppEvent::AppComeToForeground {
+                                app_process: process_name.clone(),
+                                app_name: window_title.clone(),
+                                switch_time: chrono::Utc::now(),
+                            }
+                        );
+
                         *window = Some(WindowInfo {
                             process_name: process_name.clone(),
                             window_title: window_title.clone(),
@@ -271,6 +282,7 @@ impl ObserveWindows {
 struct ObserverData {
     current_window: Arc<Mutex<Option<WindowInfo>>>,
     logger: Logger,
+    emitter: Arc<Box<dyn EventEmitter>>,
 }
 
 #[cfg(target_os = "windows")]
@@ -280,17 +292,16 @@ static GLOBAL_OBSERVER_DATA: Lazy<Arc<Mutex<Option<ObserverData>>>> =
 // 单例实现
 use once_cell::sync::Lazy;
 
-static OBSERVE_WINDOWS_INSTANCE: Lazy<Arc<Mutex<ObserveWindows>>> =
-    Lazy::new(|| Arc::new(Mutex::new(ObserveWindows::new())));
+// static OBSERVE_WINDOWS_INSTANCE: Lazy<Arc<Mutex<ObserveWindows>>> =
 
 /// 获取 ObserveWindows 单例
-pub fn instance() -> Arc<Mutex<ObserveWindows>> {
-    OBSERVE_WINDOWS_INSTANCE.clone()
-}
+// pub fn instance() -> Arc<Mutex<ObserveWindows>> {
+//     OBSERVE_WINDOWS_INSTANCE.clone()
+// }
 
 /// 便捷函数：开始观察（事件驱动方式）
-pub fn observe() {
-    if let Ok(observer) = OBSERVE_WINDOWS_INSTANCE.lock() {
-        observer.observe();
-    }
+pub fn observe(emitter: Box<dyn EventEmitter>) {
+    //! run-time 变量不能提供给静态变量
+    let observer = ObserveWindows::new(emitter);
+    observer.observe();
 }

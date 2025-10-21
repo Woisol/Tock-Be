@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::thread;
 
 use crate::lib::tock::events::EventEmitter;
 
@@ -50,27 +51,32 @@ impl ObserveWindows {
     /// Windows 监视逻辑 - 使用事件钩子（事件驱动方式）
     #[cfg(target_os = "windows")]
     pub fn observe(&self) {
-        self.logger.info("开始监控 Windows 前台窗口");
+        self.logger.info("开始监控 Windows 前台窗口和设备事件");
 
         let current_window = Arc::clone(&self.current_window);
         let logger = self.logger.clone();
         let emitter = Arc::clone(&self.emitter);
 
+        // 启动设备事件监听线程
+        let device_emitter = Arc::clone(&self.emitter);
+        let device_logger = logger.clone();
+        super::device_monitor::start_device_monitor(device_emitter, device_logger);
+
         unsafe {
             // 设置 Windows 事件钩子 - 监听前台窗口改变事件
             // EVENT_SYSTEM_FOREGROUND: 当窗口变为前台窗口时触发
-            let hook = SetWinEventHook(
+            let hook_foreground = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND, // 事件最小值
                 EVENT_SYSTEM_FOREGROUND, // 事件最大值
                 None,                    // 模块句柄
-                Some(Self::win_event_proc), // 回调函数
+                Some(Self::win_event_proc_foreground), // 回调函数
                 0,                       // 进程ID (0 = 所有进程)
                 0,                       // 线程ID (0 = 所有线程)
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS, // 标志，不挂钩自身进程
             );
 
-            if hook.is_invalid() {
-                logger.error("设置 Windows 事件钩子失败！");
+            if hook_foreground.is_invalid() {
+                logger.error("设置前台窗口事件钩子失败！");
                 return;
             }
 
@@ -102,10 +108,10 @@ impl ObserveWindows {
         self.logger.error("此功能仅在 Windows 平台可用");
     }
 
-    /// Windows 事件回调函数
+    /// Windows 事件回调函数 - 前台窗口改变
     /// 当前台窗口改变时，Windows 会自动调用此函数
     #[cfg(target_os = "windows")]
-    unsafe extern "system" fn win_event_proc(
+    unsafe extern "system" fn win_event_proc_foreground(
         _h_win_event_hook: HWINEVENTHOOK,
         _event: u32,
         hwnd: HWND,
@@ -135,11 +141,8 @@ impl ObserveWindows {
                             *window = Some(updated_info);
                         }
                     }
-                    Some(info) => {
-                        // 进程已改变，记录上一个进程的使用时间并发送事件
-                        // let duration = info.start_time.elapsed();
-
-                        // 发送应用切换事件
+                    Some(_info) => {
+                        // 进程已改变，发送应用切换事件
                         observer_data.emitter.emit(
                             crate::lib::tock::events::AppEvent::AppComeToForeground {
                                 app_process: process_name.clone(),

@@ -15,7 +15,7 @@ pub enum AppEvent {
         switch_time: DateTime<Utc>,
     },
 
-    /// 电脑休眠
+    /// 电脑离线
     OffComputer { off_time: DateTime<Utc> },
     // /// 应用启动
     // AppStarted {

@@ -111,21 +111,16 @@ startObserve();
 
 ```rust
 pub enum AppEvent {
-    AppStarted {
-        app_id: String,
-        app_name: String,
-        start_time: DateTime<Utc>,
+    /// 前台应用切换
+    AppComeToForeground {
+        app_process: String,      // 进程名 (如 Code.exe)
+        app_name: String,         // 窗口标题 (如 main.rs - VSCode)
+        switch_time: DateTime<Utc>, // 切换时间
     },
-    AppStopped {
-        app_id: String,
-        app_name: String,
-        end_time: DateTime<Utc>,
-    },
-    AppSwitched {
-        from_app_id: Option<String>,
-        to_app_id: String,
-        to_app_name: String,
-        switch_time: DateTime<Utc>,
+
+    /// 设备离线事件 (锁定/睡眠/关机)
+    OffDevice {
+        off_time: DateTime<Utc>,  // 离线时间
     },
 }
 ```

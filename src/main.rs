@@ -43,8 +43,8 @@ fn run_mono() {
             AppEvent::AppComeToForeground { app_process, app_name, switch_time } => {
                 logger.info(&format!("[记录] 应用切换到前台: {} ({}) at {}", app_name, app_process, switch_time));
             }
-            AppEvent::OffComputer { off_time: sleep_time } => {
-                logger.info(&format!("[记录] 电脑休眠 at {}", sleep_time));
+            AppEvent::OffDevice { off_time } => {
+                logger.info(&format!("[记录] 设备离线 (锁定/睡眠/关机) at {}", off_time));
             }
         }
 

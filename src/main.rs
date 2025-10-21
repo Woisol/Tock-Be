@@ -1,5 +1,5 @@
 mod lib;
-use lib::tock::tock;
+use lib::tock::observe;
 fn main() {
-    tock::observe();
+    observe::observe();
 }

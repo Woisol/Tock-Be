@@ -1,3 +1,6 @@
+[workspace]
+member = ["record_merger"]
+
 [package]
 name = "Tock-Be"
 version = "0.1.0"

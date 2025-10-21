@@ -248,7 +248,7 @@ impl ObserveWindows {
     #[cfg(target_os = "windows")]
     unsafe fn get_window_info(hwnd: HWND) -> Option<(String, String)> {
         let process_name = unsafe { Self::get_process_name(hwnd) }?;
-        let window_title = unsafe { Self::get_window_title(hwnd) }.unwrap_or_else(|| "(无标题)".to_string());
+        let window_title = unsafe { Self::get_window_title(hwnd) }.unwrap_or_else(|| "(无标题)".to_string());//?; 确实存在无标题的 explorer.exe，注意加上
         Some((process_name, window_title))
     }
 
